@@ -1,0 +1,165 @@
+package com.ai.clicker;
+
+import android.app.Activity;
+import android.graphics.Bitmap;
+import android.graphics.Canvas;
+import android.os.AsyncTask;
+import android.os.Bundle;
+import android.os.Handler;
+import android.util.Base64;
+import android.view.View;
+import android.webkit.WebView;
+import android.webkit.WebViewClient;
+import android.widget.*;
+import org.json.JSONObject;
+import java.io.BufferedReader;
+import java.io.ByteArrayOutputStream;
+import java.io.InputStreamReader;
+import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.net.URL;
+
+public class MainActivity extends Activity {
+    WebView webView;
+    Button startBtn;
+    TextView log, speedLabel;
+    EditText goalInput;
+    SeekBar speedSeekBar;
+    boolean isRunning = false;
+   
+    int clickInterval = 50; // Default 50ms
+    float lastX = -1, lastY = -1; // To keep clicking the same spot if AI hasn't updated
+
+    // REPLACE THIS WITH YOUR ACTUAL API KEY
+    String apiKey = "AIzaSyDOTBjKv46LG684_-sAHs6UhQFSU9wqJ9A";
+
+    @Override
+    protected void onCreate(Bundle savedInstanceState) {
+        super.onCreate(savedInstanceState);
+       
+        // --- UI Setup ---
+        RelativeLayout layout = new RelativeLayout(this);
+       
+        webView = new WebView(this);
+        webView.getSettings().setJavaScriptEnabled(true);
+        webView.setWebViewClient(new WebViewClient());
+        webView.loadUrl("https://www.google.com");
+       
+        LinearLayout controls = new LinearLayout(this);
+        controls.setOrientation(LinearLayout.VERTICAL);
+        controls.setBackgroundColor(0xEE111111);
+        controls.setPadding(20, 20, 20, 20);
+       
+        goalInput = new EditText(this);
+        goalInput.setHint("AI Goal...");
+        goalInput.setTextColor(0xFFFFFFFF);
+       
+        // Speed Control
+        speedLabel = new TextView(this);
+        speedLabel.setText("Click Interval: 50 ms");
+        speedLabel.setTextColor(0xFFFFFFFF);
+       
+        speedSeekBar = new SeekBar(this);
+        speedSeekBar.setMax(100); // 0 to 100
+        speedSeekBar.setProgress(50);
+        speedSeekBar.setOnSeekBarChangeListener(new SeekBar.OnSeekBarChangeListener() {
+            @Override
+            public void onProgressChanged(SeekBar seekBar, int progress, boolean fromUser) {
+                clickInterval = Math.max(1, progress); // Ensure minimum 1ms
+                speedLabel.setText("Click Interval: " + clickInterval + " ms");
+            }
+            @Override public void onStartTrackingTouch(SeekBar seekBar) {}
+            @Override public void onStopTrackingTouch(SeekBar seekBar) {}
+        });
+
+        startBtn = new Button(this);
+        startBtn.setText("START AI TURBO");
+        startBtn.setBackgroundColor(0xFF22C55E);
+       
+        log = new TextView(this);
+        log.setTextColor(0xFF00FF00);
+        log.setTextSize(10);
+       
+        controls.addView(goalInput);
+        controls.addView(speedLabel);
+        controls.addView(speedSeekBar);
+        controls.addView(startBtn);
+        controls.addView(log);
+       
+        RelativeLayout.LayoutParams webParams = new RelativeLayout.LayoutParams(-1, -1);
+        RelativeLayout.LayoutParams controlParams = new RelativeLayout.LayoutParams(-1, -2);
+        controlParams.addRule(RelativeLayout.ALIGN_PARENT_BOTTOM);
+       
+        layout.addView(webView, webParams);
+        layout.addView(controls, controlParams);
+        setContentView(layout);
+
+        startBtn.setOnClickListener(v -> {
+            isRunning = !isRunning;
+            startBtn.setText(isRunning ? "STOP" : "START AI TURBO");
+            startBtn.setBackgroundColor(isRunning ? 0xFFEF4444 : 0xFF22C55E);
+            if (isRunning) {
+                runAiVisionCycle(); // Start looking
+                runTurboClickCycle(); // Start clicking
+            }
+        });
+    }
+
+    // VISION CYCLE: Runs every 3-5 seconds to find what to click
+    void runAiVisionCycle() {
+        if (!isRunning) return;
+
+        Bitmap bitmap = Bitmap.createBitmap(webView.getWidth(), webView.getHeight(), Bitmap.Config.ARGB_8888);
+        webView.draw(new Canvas(bitmap));
+        ByteArrayOutputStream baos = new ByteArrayOutputStream();
+        bitmap.compress(Bitmap.CompressFormat.JPEG, 40, baos);
+        String base64 = Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP);
+
+        new AsyncTask<String, Void, String>() {
+            @Override
+            protected String doInBackground(String... params) {
+                try {
+                    URL url = new URL("https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash-preview-09-2025:generateContent?key=" + apiKey);
+                    HttpURLConnection conn = (HttpURLConnection) url.openConnection();
+                    conn.setRequestMethod("POST");
+                    conn.setDoOutput(true);
+                   
+                    String prompt = "Find target for: " + goalInput.getText().toString() + ". Return JSON {'x': pct, 'y': pct}";
+                    String json = "{\"contents\":[{\"parts\":[{\"text\":\"" + prompt + "\"},{\"inlineData\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + params[0] + "\"}}]}]}";
+                   
+                    conn.getOutputStream().write(json.getBytes());
+                    BufferedReader br = new BufferedReader(new InputStreamReader(conn.getInputStream()));
+                    StringBuilder res = new StringBuilder();
+                    String line;
+                    while((line = br.readLine()) != null) res.append(line);
+                    return res.toString();
+                } catch (Exception e) { return null; }
+            }
+
+            @Override
+            protected void onPostExecute(String s) {
+                try {
+                    JSONObject json = new JSONObject(s);
+                    String text = json.getJSONArray("candidates").getJSONObject(0).getJSONObject("content").getJSONArray("parts").getJSONObject(0).getString("text");
+                    JSONObject coords = new JSONObject(text.substring(text.indexOf("{"), text.lastIndexOf("}") + 1));
+                    lastX = (float)(coords.getDouble("x") / 100.0 * webView.getWidth());
+                    lastY = (float)(coords.getDouble("y") / 100.0 * webView.getHeight());
+                    log.setText("AI Updated Target: " + (int)coords.getDouble("x") + "%");
+                } catch (Exception e) {}
+                if (isRunning) new Handler().postDelayed(() -> runAiVisionCycle(), 4000);
+            }
+        }.execute(base64);
+    }
+
+    // TURBO CLICK CYCLE: Hits the target at the chosen millisecond speed
+    void runTurboClickCycle() {
+        if (!isRunning) return;
+
+        if (lastX != -1 && lastY != -1) {
+            webView.evaluateJavascript("document.elementFromPoint(" + lastX + "," + lastY + ").click();", null);
+        }
+
+        // The speed is controlled here by the SeekBar (1ms to 100ms)
+        new Handler().postDelayed(() -> runTurboClickCycle(), clickInterval);
+    }
+}
